@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<title>Revisar leilão · LanceLivre</title>
+<style>
+  body { margin: 0 auto; max-width: 40rem; padding: 2rem 1rem; font: 16px/1.6 -apple-system, system-ui, sans-serif; color: #1f2937; background: #fff; }
+  h1 { font-size: 1.7rem; }
+  h2 { font-size: 1.3rem; margin-bottom: .2rem; }
+  #description { white-space: pre-wrap; overflow-wrap: anywhere; }
+  dt { font-weight: 600; margin-top: .6rem; }
+  dd { margin: 0; overflow-wrap: anywhere; }
+  img { display: block; max-width: 100%; border-radius: 12px; margin: .8rem 0; }
+  button { font: inherit; font-weight: 700; border: 0; border-radius: 12px; padding: .9rem 1rem; width: 100%; margin-top: .8rem; cursor: pointer; }
+  button:disabled { opacity: .5; }
+  #approve { background: #15803d; color: #fff; }
+  #reject { background: #fee2e2; color: #b91c1c; }
+  #message { font-weight: 600; }
+</style>
+</head>
+<body>
+<h1>Revisar leilão</h1>
+<p id="message" role="status">Carregando…</p>
+<div id="listing" hidden>
+  <h2 id="title"></h2>
+  <p id="description"></p>
+  <dl id="details"></dl>
+  <div id="photos"></div>
+  <button id="approve">Aprovar</button>
+  <button id="reject">Recusar</button>
+</div>
+<script>
+// Publishable keys, the same ones the app ships with. ?dev points at the test project.
+const project = new URLSearchParams(location.search).has("dev")
+  ? { url: "https://fcljpivyauahfdcrhfok.supabase.co", key: "sb_publishable_t5OzQtsY5aDgNipLO7FkSg_JglnFuC3" }
+  : { url: "https://rcfglxjpauvuuecboljq.supabase.co", key: "sb_publishable_mZ1fuNt3w94evhtLQYwOPw_EviGrfrK" };
+const byId = id => document.getElementById(id);
+const states = {
+  approved: "Este leilão já foi aprovado.",
+  rejected: "Este leilão já foi recusado.",
+  deleted: "Este leilão foi excluído ou cancelado. Não há o que revisar."
+};
+const errors = {
+  invalid_link: "Link inválido. Abra o link do e-mail novamente.",
+  already_decided: "Este leilão não está mais aguardando análise.",
+  photos_changed: "As fotos mudaram. Confira de novo."
+};
+let auctionId, token, photoIds = [];
+
+async function rpc(name, body) {
+  const response = await fetch(`${project.url}/rest/v1/rpc/${name}`, {
+    method: "POST",
+    headers: { apikey: project.key, "Content-Type": "application/json" },
+    body: JSON.stringify(body)
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.message);
+  return result;
+}
+
+function say(text) { byId("message").textContent = text; }
+
+function explain(error) {
+  say(errors[error.message] || "Não foi possível falar com o servidor. Recarregue a página.");
+}
+
+// Listing text is written by strangers: it only ever goes in through textContent.
+function show(listing) {
+  byId("title").textContent = listing.title;
+  byId("description").textContent = listing.description;
+  const hours = listing.duration_hours;
+  const rows = [
+    ["Vendedor", `${listing.seller_name} (@${listing.seller_username})`],
+    ["Lance inicial", `R$ ${listing.starting_bid.toLocaleString("pt-BR")}`],
+    ["Duração", hours >= 24 ? `${Math.round(hours / 24)} dia(s)` : `${hours} h`],
+    ["Estado do item", `${listing.condition} · ${listing.condition_score}/10`],
+    ["Ano", listing.year || "—"],
+    ["Local", [listing.neighborhood, listing.city, listing.state_code].filter(Boolean).join(", ") || "—"]
+  ];
+  byId("details").replaceChildren(...rows.flatMap(([label, value]) => {
+    const dt = document.createElement("dt"), dd = document.createElement("dd");
+    dt.textContent = label;
+    dd.textContent = value;
+    return [dt, dd];
+  }));
+  byId("photos").replaceChildren(...listing.photos.map((photo, index) => {
+    const img = document.createElement("img");
+    img.src = `${project.url}/storage/v1/object/public/auction-photos/${photo.path.split("/").map(encodeURIComponent).join("/")}`;
+    img.alt = `Foto ${index + 1}`;
+    // A photo that cannot be seen must not be approved.
+    img.onerror = () => {
+      byId("approve").disabled = true;
+      say("Uma foto não carregou. Recarregue a página antes de aprovar.");
+    };
+    return img;
+  }));
+  if (!listing.photos.length) byId("photos").textContent = "Sem fotos.";
+  photoIds = listing.photos.map(photo => photo.id);
+}
+
+async function load(notice) {
+  byId("listing").hidden = true;
+  [auctionId, token] = location.hash.slice(1).split(".");
+  if (!auctionId || !token) return say(errors.invalid_link);
+  try {
+    const listing = await rpc("review_listing", { p_auction_id: auctionId, p_token: token });
+    if (listing.state !== "pending") return say(states[listing.state]);
+    say(notice || "Confira o texto e as fotos antes de decidir.");
+    byId("approve").disabled = byId("reject").disabled = false;
+    show(listing);
+    byId("listing").hidden = false;
+  } catch (error) {
+    explain(error);
+  }
+}
+
+async function decide(decision) {
+  if (decision === "reject" && !confirm("Recusar este leilão?")) return;
+  byId("approve").disabled = byId("reject").disabled = true;
+  try {
+    const state = await rpc("decide_listing",
+      { p_auction_id: auctionId, p_token: token, p_decision: decision, p_photo_ids: photoIds });
+    byId("listing").hidden = true;
+    say(state === "approved" ? "Aprovado. O leilão está no ar." : "Recusado. O vendedor será avisado.");
+  } catch (error) {
+    if (error.message === "photos_changed") return load(errors.photos_changed);
+    byId("approve").disabled = byId("reject").disabled = false;
+    if (error.message === "already_decided") return load();
+    explain(error);
+  }
+}
+
+byId("approve").onclick = () => decide("approve");
+byId("reject").onclick = () => decide("reject");
+addEventListener("hashchange", () => load());
+load();
+</script>
+</body>
+</html>
