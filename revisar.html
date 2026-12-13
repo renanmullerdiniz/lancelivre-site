@@ -62,9 +62,11 @@ async function rpc(name, body) {
 }
 
 function say(text) { byId("message").textContent = text; }
+// The result shows at the top, and the buttons are at the bottom of a long page.
+function announce(text) { say(text); byId("message").scrollIntoView({ block: "center" }); }
 
 function explain(error) {
-  say(errors[error.message] || "Não foi possível falar com o servidor. Recarregue a página.");
+  announce(errors[error.message] || "Não foi possível falar com o servidor. Recarregue a página.");
 }
 
 // Listing text is written by strangers: it only ever goes in through textContent.
@@ -72,8 +74,11 @@ function show(listing) {
   byId("title").textContent = listing.title;
   byId("description").textContent = listing.description;
   const hours = listing.duration_hours;
+  const categories = { electronics: "Eletrônicos", home: "Casa e móveis", fashion: "Moda", collectibles: "Colecionáveis",
+    sports: "Esportes", media: "Livros e jogos", kids: "Infantil", vehicles: "Veículos", other: "Outros" };
   const rows = [
     ["Vendedor", `${listing.seller_name} (@${listing.seller_username})`],
+    ["Categoria", categories[listing.category] || "Outros"],
     ["Lance inicial", `R$ ${listing.starting_bid.toLocaleString("pt-BR")}`],
     ["Duração", hours >= 24 ? `${Math.round(hours / 24)} dia(s)` : `${hours} h`],
     ["Estado do item", `${listing.condition} · ${listing.condition_score}/10`],
@@ -110,6 +115,8 @@ async function load(notice) {
     if (listing.state !== "pending") return say(states[listing.state]);
     say(notice || "Confira o texto e as fotos antes de decidir.");
     byId("approve").disabled = byId("reject").disabled = false;
+    byId("approve").textContent = "Aprovar";
+    arm(false);
     show(listing);
     byId("listing").hidden = false;
   } catch (error) {
@@ -117,17 +124,28 @@ async function load(notice) {
   }
 }
 
+let armed = false;
+function arm(value) {
+  armed = value;
+  byId("reject").textContent = value ? "Toque de novo para recusar" : "Recusar";
+}
+
 async function decide(decision) {
-  if (decision === "reject" && !confirm("Recusar este leilão?")) return;
+  // No confirm(): mail-app browsers often block it, and then nothing happens. A second tap confirms.
+  if (decision === "reject" && !armed) return arm(true);
+  arm(false);
   byId("approve").disabled = byId("reject").disabled = true;
+  byId(decision).textContent = "Enviando…";
   try {
     const state = await rpc("decide_listing",
       { p_auction_id: auctionId, p_token: token, p_decision: decision, p_photo_ids: photoIds });
     byId("listing").hidden = true;
-    say(state === "approved" ? "Aprovado. O leilão está no ar." : "Recusado. O vendedor será avisado.");
+    announce(state === "approved" ? "Aprovado. O leilão está no ar." : "Recusado. O vendedor será avisado.");
   } catch (error) {
     if (error.message === "photos_changed") return load(errors.photos_changed);
     byId("approve").disabled = byId("reject").disabled = false;
+    byId("approve").textContent = "Aprovar";
+    arm(false);
     if (error.message === "already_decided") return load();
     explain(error);
   }
