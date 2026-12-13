@@ -19,6 +19,8 @@
   #approve { background: #15803d; color: #fff; }
   #reject { background: #fee2e2; color: #b91c1c; }
   #message { font-weight: 600; }
+  select { font: inherit; width: 100%; padding: .6rem; border-radius: 8px; }
+  #reports li { overflow-wrap: anywhere; }
 </style>
 </head>
 <body>
@@ -29,6 +31,16 @@
   <p id="description"></p>
   <dl id="details"></dl>
   <div id="photos"></div>
+  <ul id="reports"></ul>
+  <label id="reason-label">Motivo da recusa (vai para o vendedor)
+    <select id="reason">
+      <option value="">Não informar</option>
+      <option>Item proibido</option>
+      <option>Conteúdo impróprio</option>
+      <option>Fotos ruins ou que não mostram o item</option>
+      <option>Descrição incompleta ou enganosa</option>
+    </select>
+  </label>
   <button id="approve">Aprovar</button>
   <button id="reject">Recusar</button>
 </div>
@@ -41,10 +53,25 @@ const byId = id => document.getElementById(id);
 const states = {
   approved: "Este leilão já foi aprovado.",
   rejected: "Este leilão já foi recusado.",
-  deleted: "Este leilão foi excluído ou cancelado. Não há o que revisar."
+  deleted: "Este leilão foi excluído ou cancelado. Não há o que revisar.",
+  removed: "Este leilão não está mais no ar."
 };
+// A new listing is approved or rejected; a reported one is kept or removed.
+const modes = {
+  pending: { yes: "Aprovar", no: "Recusar", again: "Toque de novo para recusar", approve: "approve", reject: "reject" },
+  reported: { yes: "Manter no ar", no: "Remover do ar", again: "Toque de novo para remover", approve: "keep", reject: "remove" }
+};
+const done = {
+  approved: "Aprovado. O leilão está no ar.",
+  rejected: "Recusado. O vendedor será avisado.",
+  kept: "Mantido no ar.",
+  removed: "Removido. O vendedor será avisado."
+};
+const reportReasons = { prohibited_item: "Item proibido", scam: "Golpe", abuse: "Abuso",
+  not_completed: "Venda não concluída", other: "Outro" };
+let mode = modes.pending;
 const errors = {
-  invalid_link: "Link inválido. Abra o link do e-mail novamente.",
+  invalid_link: "Link inválido ou expirado. Abra o link do e-mail mais recente.",
   already_decided: "Este leilão não está mais aguardando análise.",
   photos_changed: "As fotos mudaram. Confira de novo."
 };
@@ -104,6 +131,12 @@ function show(listing) {
   }));
   if (!listing.photos.length) byId("photos").textContent = "Sem fotos.";
   photoIds = listing.photos.map(photo => photo.id);
+  byId("reports").replaceChildren(...(listing.reports || []).map(report => {
+    const li = document.createElement("li");
+    li.textContent = [`Denúncia: ${reportReasons[report.reason] || report.reason}`, report.details].filter(Boolean).join(" · ");
+    return li;
+  }));
+  byId("reason-label").hidden = listing.state !== "pending";
 }
 
 async function load(notice) {
@@ -112,10 +145,13 @@ async function load(notice) {
   if (!auctionId || !token) return say(errors.invalid_link);
   try {
     const listing = await rpc("review_listing", { p_auction_id: auctionId, p_token: token });
-    if (listing.state !== "pending") return say(states[listing.state]);
-    say(notice || "Confira o texto e as fotos antes de decidir.");
+    if (!modes[listing.state]) return say(states[listing.state]);
+    mode = modes[listing.state];
+    say(notice || (listing.state === "reported"
+      ? `Leilão denunciado${listing.hidden ? " e oculto" : ""}. Confira antes de decidir.`
+      : "Confira o texto e as fotos antes de decidir."));
     byId("approve").disabled = byId("reject").disabled = false;
-    byId("approve").textContent = "Aprovar";
+    byId("approve").textContent = mode.yes;
     arm(false);
     show(listing);
     byId("listing").hidden = false;
@@ -127,7 +163,7 @@ async function load(notice) {
 let armed = false;
 function arm(value) {
   armed = value;
-  byId("reject").textContent = value ? "Toque de novo para recusar" : "Recusar";
+  byId("reject").textContent = value ? mode.again : mode.no;
 }
 
 async function decide(decision) {
@@ -137,14 +173,15 @@ async function decide(decision) {
   byId("approve").disabled = byId("reject").disabled = true;
   byId(decision).textContent = "Enviando…";
   try {
-    const state = await rpc("decide_listing",
-      { p_auction_id: auctionId, p_token: token, p_decision: decision, p_photo_ids: photoIds });
+    const body = { p_auction_id: auctionId, p_token: token, p_decision: mode[decision], p_photo_ids: photoIds };
+    if (mode[decision] === "reject" && byId("reason").value) body.p_reason = byId("reason").value;
+    const state = await rpc("decide_listing", body);
     byId("listing").hidden = true;
-    announce(state === "approved" ? "Aprovado. O leilão está no ar." : "Recusado. O vendedor será avisado.");
+    announce(done[state]);
   } catch (error) {
     if (error.message === "photos_changed") return load(errors.photos_changed);
     byId("approve").disabled = byId("reject").disabled = false;
-    byId("approve").textContent = "Aprovar";
+    byId("approve").textContent = mode.yes;
     arm(false);
     if (error.message === "already_decided") return load();
     explain(error);
